@@ -2,6 +2,8 @@ import * as location from './location'
 import * as specimen from './specimen'
 import * as bag from './bag'
 import * as photo from './photo'
+import * as photo_usage from './photo_usage'
+import * as photo_grant from './photo_grant'
 import * as route from './route'
 import * as env_cond from './env_cond'
 import * as stratum from './stratum'
@@ -24,6 +26,8 @@ const DOMAINS = {
   specimen,
   bag,
   photo,
+  photo_usage,
+  photo_grant,
   route,
   env_cond,
   stratum,

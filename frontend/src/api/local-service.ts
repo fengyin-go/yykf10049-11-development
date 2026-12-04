@@ -31,15 +31,28 @@ export function listEntries(key: string, filters: Record<string, string> = {}): 
 
 export function createEntry(key: string, values: Record<string, string>): ActionResult {
   const meta = moduleMeta(key)
-  const missing = domainFor(key).validate(values)
+  const domain = domainFor(key)
+  const missing = domain.validate(values)
   if (missing.length) {
     return { ok: false, message: `缺少必填字段：${missing.join('、')}` }
+  }
+  const baseValues = Object.fromEntries(meta.fields.map((field) => [field, values[field]?.trim() ?? '']))
+  const patch =
+    'customCreate' in domain && typeof domain.customCreate === 'function'
+      ? domain.customCreate(baseValues, {
+          list: listRows,
+          save: saveRows,
+        })
+      : undefined
+  if (patch && !patch.ok) {
+    return { ok: false, message: patch.message }
   }
   const rows = listRows(key)
   const id = Math.max(0, ...rows.map((row) => Number(row.id) || 0)) + 1
   const entry: EntryRow = {
     id,
-    ...Object.fromEntries(meta.fields.map((field) => [field, values[field]?.trim() ?? ''])),
+    ...baseValues,
+    ...(patch?.patch ?? {}),
     status: meta.statuses[0],
     pending: true,
     abnormal: false,
@@ -48,34 +61,65 @@ export function createEntry(key: string, values: Record<string, string>): Action
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
+function saveEntry(key: string, id: number, entry: EntryRow): void {
+  saveRows(
+    key,
+    listRows(key).map((row) => (Number(row.id) === id ? entry : row)),
+  )
+}
+
+export function updateEntry(key: string, id: number, values: Record<string, string>): ActionResult {
+  const meta = moduleMeta(key)
+  const domain = domainFor(key)
+  const rows = listRows(key)
+  const index = rows.findIndex((row) => Number(row.id) === id)
+  if (index < 0) {
+    return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
+  }
+  const baseValues = Object.fromEntries(meta.fields.map((field) => [field, values[field]?.trim() ?? '']))
+  const missing = domain.validate(baseValues)
+  if (missing.length) {
+    return { ok: false, message: `缺少必填字段：${missing.join('、')}` }
+  }
+  const outcome =
+    'customUpdate' in domain && typeof domain.customUpdate === 'function'
+      ? domain.customUpdate(rows[index], baseValues, { list: listRows, save: saveRows })
+      : { ok: true, message: '' }
+  if (!outcome.ok) {
+    return { ok: false, message: outcome.message }
+  }
+  saveEntry(key, id, { ...rows[index], ...baseValues, ...(outcome.patch ?? {}) })
+  return { ok: true, message: `${meta.entity}已更新` }
+}
+
 export function runAction(key: string, id: number, action: string): ActionResult {
   const meta = moduleMeta(key)
-  const target = domainFor(key).actionTarget(action)
+  const domain = domainFor(key)
+  const target = domain.actionTarget(action)
   if (!target) {
-    return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
+    return { ok: false, message: `${meta.entity}未登记「${action}」这一动作` }
   }
   const rows = listRows(key)
   const index = rows.findIndex((row) => Number(row.id) === id)
   if (index < 0) {
     return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
   }
-  const hold = meta.hold
-  if (hold && action === hold.action) {
-    const link = rows[index][hold.match_field]
-    if (!link || listRows(hold.source).some(row => row[hold.match_field] === link && row.status === hold.source_status)) {
-      return { ok: false, message: hold.message }
+  if ('customAction' in domain && typeof domain.customAction === 'function') {
+    const outcome = domain.customAction(action, rows[index], {
+      list: listRows,
+      save: saveRows,
+    })
+    if (outcome) {
+      return outcome
     }
   }
-  const lastStatus = meta.statuses[meta.statuses.length - 1]
   const updated: EntryRow = {
     ...rows[index],
     status: target,
-    pending: target !== lastStatus && target !== '已确认',
+    pending: target !== meta.statuses[meta.statuses.length - 1] && target !== '已确认',
     abnormal: NEGATIVE_ACTIONS.some((verb) => action.startsWith(verb)),
   }
-  const next = [...rows]
-  next[index] = updated
-  saveRows(key, next)
+  saveEntry(key, id, updated)
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 

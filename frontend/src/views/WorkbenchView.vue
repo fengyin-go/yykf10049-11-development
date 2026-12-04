@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="canEdit(row)"
+              class="link"
+              type="button"
+              :data-testid="`edit-${row.id}`"
+              @click="openEdit(row)"
+            >
+              编辑草稿
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -86,6 +95,22 @@
       </form>
     </div>
 
+    <div v-if="editingId !== null" class="modal-backdrop" data-testid="edit-modal">
+      <form class="modal" @submit.prevent="submitEdit">
+        <h3>调整{{ meta.entity }}草稿</h3>
+        <label v-for="field in meta.fields" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input v-model="editValues[field]" :data-testid="`edit-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="editingId = null">取消</button>
+          <button class="btn primary" data-testid="submit-edit" type="submit" :disabled="saving">
+            {{ saving ? '保存中…' : '保存草稿' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -102,6 +127,7 @@ import {
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  updateEntry,
 } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
 
@@ -115,6 +141,39 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const editingId = ref<number | null>(null)
+const editValues = ref<Record<string, string>>({})
+const saving = ref(false)
+// 只有尚未提交、或已退回的草稿可以调整范围。
+const EDITABLE_STATUSES = ['草稿', '已撤回']
+
+function canEdit(row: EntryRow): boolean {
+  return EDITABLE_STATUSES.includes(String(row.status))
+}
+
+function openEdit(row: EntryRow) {
+  editingId.value = Number(row.id)
+  editValues.value = Object.fromEntries(
+    meta.fields.map((field) => [field, String(row[field] ?? '')]),
+  )
+  errorMessage.value = ''
+}
+
+async function submitEdit() {
+  if (editingId.value === null) return
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    const result = await updateEntry(meta.key, editingId.value, editValues.value)
+    if (!result.ok) throw new Error(result.message)
+    editingId.value = null
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
